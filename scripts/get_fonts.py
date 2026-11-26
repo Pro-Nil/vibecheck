@@ -11,13 +11,15 @@ import re
 import urllib.request
 from pathlib import Path
 
-CSS = "https://api.fontshare.com/v2/css?f[]=cabinet-grotesk@700,800&f[]=satoshi@400,500,700&display=swap"
+# One request per family: since Nov 2026 Fontshare answers only the first family of a multi-family request.
+FAMILIES = ("cabinet-grotesk@700,800", "satoshi@400,500,700")
+CSS = "https://api.fontshare.com/v2/css?f[]={}&display=swap"
 OUT = Path(__file__).resolve().parents[1] / "frontend" / "src" / "fonts"
 
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    css = urllib.request.urlopen(CSS, timeout=30).read().decode()
+    css = "".join(urllib.request.urlopen(CSS.format(f), timeout=30).read().decode() for f in FAMILIES)
     faces = re.findall(r"font-family: '([^']+)';\s*src: url\('([^']+\.woff2)'\).*?font-weight: (\d+);", css, re.S)
     if not faces:
         raise SystemExit("No fonts found in the Fontshare CSS; check your internet connection.")
