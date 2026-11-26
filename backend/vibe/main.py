@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from sqlalchemy import delete, func, select
+from starlette.concurrency import run_in_threadpool
 
 from . import config, features, importers, model, pipeline, plugins
 from .db import Check, Feature, Job, ModelVersion, Outcome, Plugin, Post, SessionLocal, Team, init_db
@@ -295,14 +296,14 @@ async def add_post(team_id: int, file: UploadFile = File(...), label: str = Form
     data, _ = await _read_image(file)
     when = datetime.strptime(posted_at, "%Y-%m-%d") if posted_at else None
     p = importers.add_upload(team_id, data, file.filename or "upload.png", label, caption, likes, when)
-    pipeline.compute_missing_features(team_id)
+    await run_in_threadpool(pipeline.compute_missing_features, team_id)   # CLIP work off the event loop
     return get_post(p.id)
 
 
 @app.post("/features", tags=["data"], summary="Utility: CLIP vector + style features of any image")
 async def image_features(file: UploadFile = File(...), include_vector: bool = False):
     _, img = await _read_image(file)
-    f = features.extract([img])[0]
+    f = (await run_in_threadpool(features.extract, [img]))[0]
     out = {k: round(float(f[k]), 4) for k in features.STYLE_KEYS}
     out["palette"] = f["palette"]
     if include_vector:
@@ -390,7 +391,9 @@ async def create_check(team_id: int, request: Request,
         paths.append(dest.relative_to(config.DATA_DIR).as_posix())
     try:
         plan_imgs = [features.load_image(config.DATA_DIR / p) for p in plan_paths] if kind == "final" else None
-        result = model.score(team_id, pil, description, kind=kind, plan_images=plan_imgs, plan_result=plan_dict)
+        # scoring takes seconds of CPU: run it in a worker thread so the server keeps answering other requests
+        result = await run_in_threadpool(model.score, team_id, pil, description, kind=kind, plan_images=plan_imgs,
+                                         plan_result=plan_dict)
     except model.NotTrained as e:
         raise HTTPException(409, str(e))
     except ValueError as e:
@@ -404,7 +407,9 @@ async def create_check(team_id: int, request: Request,
         s.commit()
         check = c.to_dict()
     base = _base_url(request)
-    check["plugins"] = plugins.run_plugins(team_id, "result", {
+    # Plugin calls block on HTTP. In this async endpoint they must run in a worker thread: on the event loop they
+    # froze the server, so a plugin calling our API back (allowed by the plugin guide) timed out.
+    check["plugins"] = await run_in_threadpool(plugins.run_plugins, team_id, "result", {
         "event": "check.completed", "api_base": base, "team": team,
         "check": {**{k: check.get(k) for k in ("id", "kind", "score", "verdict", "verdict_level", "reasons", "plan_style",
                                                "plan_palette", "description", "nearest", "engagement", "finish")},
@@ -463,7 +468,7 @@ async def set_outcome(check_id: int, result: str = Form(...), final_image: Uploa
                                  decision="accepted" if decided else "rejected",
                                  project=project or f"check-{check_id}")
         final_path = p.image_path
-        pipeline.compute_missing_features(team_id)
+        await run_in_threadpool(pipeline.compute_missing_features, team_id)   # CLIP work off the event loop
     with SessionLocal() as s:
         o = s.get(Outcome, check_id) or Outcome(check_id=check_id)
         o.result, o.final_image_path = result, final_path or o.final_image_path

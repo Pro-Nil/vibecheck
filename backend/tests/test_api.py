@@ -376,3 +376,27 @@ def test_one_training_run_per_team(client, monkeypatch):
     assert len(runs) == 2                                         # the first run plus exactly one follow-up
     with SessionLocal() as s:
         assert {j.status for j in s.query(Job).filter_by(team_id=tid)} == {"done"}
+
+
+def test_plugins_and_scoring_run_off_the_event_loop(client, team, monkeypatch):
+    # A plugin may call our API back while handling check.completed. If plugins (or scoring) ran on the event loop,
+    # that callback could not be answered until the plugin timed out (reported by a cross-dev team, 26 Nov 2026).
+    import asyncio
+    from vibe import model as vmodel, plugins as vplugins
+
+    seen = {}
+
+    def on_loop():
+        try:
+            asyncio.get_running_loop()
+            return True
+        except RuntimeError:
+            return False
+
+    real_score = vmodel.score
+    monkeypatch.setattr(vmodel, "score", lambda *a, **k: (seen.__setitem__("score", on_loop()), real_score(*a, **k))[1])
+    monkeypatch.setattr(vplugins, "run_plugins", lambda *a, **k: (seen.__setitem__("plugins", on_loop()), [])[1])
+    r = client.post(f"/teams/{team['id']}/checks",
+                    files=[("images", ("p.png", png(team_style_image(4242)), "image/png"))])
+    assert r.status_code == 201, r.text
+    assert seen == {"score": False, "plugins": False}
