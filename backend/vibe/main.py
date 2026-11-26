@@ -18,7 +18,7 @@ from PIL import Image
 from sqlalchemy import delete, func, select
 from starlette.concurrency import run_in_threadpool
 
-from . import config, features, importers, model, pipeline, plugins
+from . import config, features, finish, importers, model, pipeline, plugins
 from .db import Check, Feature, Job, ModelVersion, Outcome, Plugin, Post, SessionLocal, Team, init_db
 from .schemas import ImportIn, OutcomeIn, Panel, PluginIn, PluginPatch, PostPatch, TeamIn, TeamPatch
 
@@ -301,13 +301,18 @@ async def add_post(team_id: int, file: UploadFile = File(...), label: str = Form
 
 
 @app.post("/features", tags=["data"], summary="Utility: CLIP vector + style features of any image")
-async def image_features(file: UploadFile = File(...), include_vector: bool = False):
+async def image_features(file: UploadFile = File(...), include_vector: bool = False,
+                         typography: bool = Query(False, description="Also run text detection and return the typography "
+                                                                     "and layout summary (slower; nothing is saved).")):
     _, img = await _read_image(file)
     f = (await run_in_threadpool(features.extract, [img]))[0]
     out = {k: round(float(f[k]), 4) for k in features.STYLE_KEYS}
     out["palette"] = f["palette"]
     if include_vector:
         out["clip"] = [round(float(x), 5) for x in f["clip"]]
+    if typography:
+        t = await run_in_threadpool(finish.typography_full, img)
+        out["typography"] = {k: v for k, v in t.items() if k != "contrasts"}
     return out
 
 

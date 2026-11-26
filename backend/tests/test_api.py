@@ -155,6 +155,10 @@ def test_features_endpoint(client):
     r = client.post("/features", files={"file": ("a.png", png(team_style_image(1)), "image/png")},
                     params={"include_vector": True}).json()
     assert len(r["clip"]) == 512 and len(r["palette"]) == 5
+    assert "typography" not in r
+    t = client.post("/features", files={"file": ("a.png", png(team_style_image(1)), "image/png")},
+                    params={"typography": True}).json()["typography"]
+    assert {"text_area", "headline", "boxes", "stroke"} <= set(t)      # summary only; nothing is stored
 
 
 def test_openapi_has_panel_schema(client):
